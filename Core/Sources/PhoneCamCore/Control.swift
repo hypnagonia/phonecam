@@ -49,11 +49,13 @@ public enum CameraWatchdog {
 
 /// The Mac relay's view of a request head.
 public enum RelayHTTP {
-    public enum Route: Equatable { case camera, link, proxy }
+    public enum Route: Equatable { case camera, link, page, proxy }
 
     public static func route(_ head: Data) -> Route {
         if head.starts(with: Data("GET /hevc".utf8)) { return .camera }
         if head.starts(with: Data("GET /link".utf8)) { return .link }
+        // the control page itself ("/" alone or with a query), not the paths under it
+        if head.starts(with: Data("GET / ".utf8)) || head.starts(with: Data("GET /?".utf8)) { return .page }
         return .proxy
     }
 

@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import QuartzCore
 import CoreMotion
+import UIKit
 import PhoneCamCore
 
 /// Sleep when nobody watches, and the heat limit.
@@ -15,6 +16,12 @@ extension Camera {
             self.checkHeat()
             self.checkDark()
             self.checkSteady()
+            // iOS doesn't always send interruptionEnded (e.g. back from the background): the session itself
+            // says it is no longer interrupted, so clear the reason and start again instead of waiting forever.
+            if self.interrupted != nil, !self.session.isInterrupted {
+                self.interrupted = nil
+                self.restartSession()
+            }
             let watched = self.wantsHEVC() || self.wantsJPEG() || self.wantsPreview()
             let now = CACurrentMediaTime()
             if watched {
@@ -64,6 +71,18 @@ extension Camera {
             self?.queue.async {
                 self?.interrupted = nil
                 self?.restartSession()
+            }
+        }
+        for (name, st) in [(UIApplication.didBecomeActiveNotification, "active"), (UIApplication.willResignActiveNotification, "inactive"),
+                           (UIApplication.didEnterBackgroundNotification, "background"), (UIApplication.willEnterForegroundNotification, "foreground")] {
+            nc.addObserver(forName: name, object: nil, queue: nil) { _ in Camera.appState = st }
+        }
+        // Back in front: start again right away, whether or not interruptionEnded comes.
+        nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.queue.async {
+                guard let self, self.interrupted != nil || !self.session.isRunning else { return }
+                self.interrupted = nil
+                self.restartSession()
             }
         }
         nc.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] n in

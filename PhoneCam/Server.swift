@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import PhoneCamCore
 
 /// Tiny HTTP server: control page, MJPEG stream (/video), HEVC stream (/hevc), JSON settings API.
 final class Server {

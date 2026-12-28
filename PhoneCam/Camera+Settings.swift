@@ -8,7 +8,7 @@ import PhoneCamCore
 extension Camera {
     // MARK: settings API (call on `queue`)
 
-    static let persisted = ["lens", "fps", "cap", "proc", "lut", "rot", "q", "sat", "vib", "con", "black", "hsl", "accents", "accentAmt", "steady", "faceExp", "points", "light", "lightAmt", "tone", "skinWarm", "warm", "tint", "zoom", "wb", "exp", "mains", "frame", "level", "teeth"]
+    static let persisted = ["lens", "fps", "cap", "proc", "lut", "rot", "q", "sat", "vib", "blur", "bgSat", "bgLight", "con", "black", "vignette", "hsl", "accents", "accentAmt", "steady", "faceExp", "points", "light", "lightAmt", "tone", "skinWarm", "warm", "tint", "zoom", "wb", "exp", "mains", "frame", "level", "teeth"]
 
     static func saved() -> [String: String] {
         var p = (UserDefaults.standard.dictionary(forKey: "settings") as? [String: String]) ?? [:]
@@ -22,8 +22,12 @@ extension Camera {
         // Default grade: neutral, the picture as the camera sees it.
         if p["sat"] == nil { p["sat"] = "1" }
         if p["vib"] == nil { p["vib"] = "0.35" }
+        if p["blur"] == nil { p["blur"] = "0.6" }
+        if p["bgSat"] == nil { p["bgSat"] = "-0.15" }
+        if p["bgLight"] == nil { p["bgLight"] = "-0.25" }
         if p["con"] == nil { p["con"] = "1" }
         if p["black"] == nil { p["black"] = "0" }
+        if p["vignette"] == nil { p["vignette"] = "0" }
         if p["lens"] == nil { p["lens"] = "wide" }
         if p["fps"] == nil { p["fps"] = "30" }
         if p["cap"] == nil { p["cap"] = "4k" }
@@ -58,6 +62,7 @@ extension Camera {
 
     func apply(_ p: [String: String]) {
         if p["reset"] == "1" { return resetToDefaults() }
+        if p["depth"] == "1" { lock.withLock { depthUntil = CACurrentMediaTime() + 15 }; return }
         if p["chart"] == "1" { lock.withLock { chartUntil = CACurrentMediaTime() + 12 }; return }
         if p["sleep"] == "1" { queue.async { self.sleepSoon = true }; return }
         if let raw = p["presetSave"] {
@@ -89,7 +94,7 @@ extension Camera {
             rebuildCube()    // the black and white points come and go with Apple Log
             if p["exp"] == nil { lockExposureLater(Camera.saved()["exp"]) }
         }
-        if let v = p["fps"], let f = Int(v), f == 30 || f == 60, f != fps {
+        if let v = p["fps"], let f = Int(v), [25, 30, 60].contains(f), f != fps {
             fps = f
             darkLimited = false; darkSince = nil; brightSince = nil
             switchLens(lens) // the 10-bit format for this frame rate; the camera restarts in auto exposure
@@ -105,9 +110,13 @@ extension Camera {
             encoder.setBitrate(FrameMath.bitrate(quality: qq))
         }
         if let v = p["sat"], let x = Double(v) { lock.withLock { saturation = min(2, max(0, x)) } }
+        if let v = p["blur"], let x = Double(v) { lock.withLock { bokeh = min(1, max(0, x)) } }
+        if let v = p["bgSat"], let x = Double(v) { lock.withLock { bgSat = min(0.5, max(-1, x)) } }
+        if let v = p["bgLight"], let x = Double(v) { lock.withLock { bgLight = min(0.5, max(-1.5, x)) } }
         if let v = p["vib"], let x = Double(v) { lock.withLock { vibrance = min(1, max(0, x)) } }
         if let v = p["con"], let x = Double(v) { lock.withLock { contrast = min(1.5, max(0.5, x)) } }
         if let v = p["black"], let x = Double(v) { lock.withLock { black = min(0.2, max(-0.1, x)) } }
+        if let v = p["vignette"], let x = Double(v) { lock.withLock { vignette = min(1, max(0, x)) } }
         if let v = p["lut"], v != lut || (v.isEmpty != (lock.withLock { devLUT } == nil)) {
             lut = v.isEmpty || Camera.userLUTs().contains(v) ? v : ""
             rebuildLUT()
@@ -254,7 +263,7 @@ extension Camera {
                 lock.withLock { softZoom = min(3, max(1.15, z)) }
             } else {
                 withDevice { d in
-                    d.videoZoomFactor = min(maxZoom(d), max(d.minAvailableVideoZoomFactor, CGFloat(z)))
+                    d.videoZoomFactor = min(maxZoom(d), max(d.minAvailableVideoZoomFactor, CGFloat(z) * lensBase))
                 }
             }
         }

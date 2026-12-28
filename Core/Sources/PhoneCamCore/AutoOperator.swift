@@ -58,6 +58,26 @@ public enum AutoOperator {
                      radius0: r0, radius1: max(r0 * 1.5, diag * 0.62), face: 1 + lift, edge: 1 - 0.16 * k)
     }
 
+    // MARK: vignette
+
+    /// The manual vignette: around the middle of the picture, whatever the face does. The gain is 1 inside
+    /// `radius0` and falls along a smoothstep (no visible ring) to `edge` at the corners.
+    public struct Vignette: Equatable {
+        public var radius0: Double   // picture pixels
+        public var radius1: Double   // the corners
+        public var edge: Double
+
+        /// The gain as a cubic in t (0 at radius0 … 1 at radius1): c0 + c1·t + c2·t² + c3·t³.
+        public var cubic: [Double] { [1, 0, -3 * (1 - edge), 2 * (1 - edge)] }
+    }
+
+    /// nil = off. At full strength the corners keep 40 % of their (sRGB) value.
+    public static func vignette(size: CGSize, strength: Double) -> Vignette? {
+        guard strength > 0.01 else { return nil }
+        let half = Double(hypot(size.width, size.height)) / 2
+        return Vignette(radius0: half * 0.3, radius1: half, edge: 1 - 0.6 * min(1, strength))
+    }
+
     // MARK: auto tone
 
     /// A gentle tone correction from the brightness histogram: a flat picture gets contrast, a dark one

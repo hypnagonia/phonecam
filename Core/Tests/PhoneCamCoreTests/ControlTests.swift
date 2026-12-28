@@ -67,6 +67,10 @@ final class RelayHTTPTests: XCTestCase {
         XCTAssertEqual(RelayHTTP.route(Data("GET /hevc HTTP/1.1\r\n\r\n".utf8)), .camera)
         XCTAssertEqual(RelayHTTP.route(Data("GET /link HTTP/1.1\r\n\r\n".utf8)), .link)
         XCTAssertEqual(RelayHTTP.route(get), .proxy)
+        XCTAssertEqual(RelayHTTP.route(Data("GET / HTTP/1.1\r\n\r\n".utf8)), .page)
+        XCTAssertEqual(RelayHTTP.route(Data("GET /?x=1 HTTP/1.1\r\n\r\n".utf8)), .page)
+        XCTAssertEqual(RelayHTTP.route(Data("GET /obs HTTP/1.1\r\n\r\n".utf8)), .proxy)
+        XCTAssertTrue(Page.control.contains("<title>PhoneCam</title>"))
         XCTAssertEqual(RelayHTTP.route(Data("POST /hevc HTTP/1.1\r\n\r\n".utf8)), .proxy)
     }
 

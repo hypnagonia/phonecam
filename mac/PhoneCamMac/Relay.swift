@@ -170,6 +170,7 @@ final class Relay: ObservableObject {
             switch RelayHTTP.route(head) {
             case .camera: self.serveCamera(client, head: head)
             case .link: self.replyLink(client)
+            case .page: self.replyPage(client)
             case .proxy: self.proxy(client, head: head)
             }
         }
@@ -215,6 +216,14 @@ final class Relay: ObservableObject {
             })
             self.pipe(from: phone, to: client, close: close)
         }
+    }
+
+    /// q: the control page comes from this app, not from the phone: it opens while the phone is away (and says
+    /// so), and a change to it needs this app rebuilt, not the iPhone app reinstalled.
+    private func replyPage(_ c: NWConnection) {
+        let body = Data(Page.control.utf8)
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        c.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in c.cancel() })
     }
 
     /// q: answered here, not by the phone: how the Mac reaches the phone (for the control page).

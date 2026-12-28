@@ -3,7 +3,7 @@ import Foundation
 /// Named sets of picture settings, stored as `[name: [key: value]]`.
 public enum Presets {
     /// What a preset holds: the look and framing, not the load (size, frame rate, quality).
-    public static let keys: Set<String> = ["lens", "zoom", "frame", "level", "wb", "exp", "mains", "sat", "vib", "con", "black",
+    public static let keys: Set<String> = ["lens", "zoom", "frame", "level", "wb", "exp", "mains", "sat", "vib", "blur", "bgSat", "bgLight", "con", "black", "vignette",
                                            "hsl", "accents", "accentAmt", "light", "lightAmt", "tone", "faceExp", "points", "warm", "tint", "skinWarm", "rot"]
     public static let maxCount = 12
     public static let maxNameLength = 24

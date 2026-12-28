@@ -50,21 +50,50 @@ extension Camera {
             faceRect = face.bounds; faceRectTime = now
             trackPoint = CGPoint(x: face.bounds.midX, y: face.bounds.midY); trackTime = now
         }
-        guard followFace else { return }
+        guard followFace else {
+            if lock.withLock({ faceMetering }) { lock.withLock { faceMetering = false }; applyBias() }
+            return
+        }
         let c = CGPoint(x: face.bounds.midX, y: face.bounds.midY)
         if let last = lastFacePoint, hypot(c.x - last.x, c.y - last.y) < 0.04, now - lastFaceTime < 2 { return }
         guard now - lastFaceTime > 0.4 else { return }
         lastFacePoint = c
         lastFaceTime = now
+        var metered: Bool? // nil: exposure is locked or manual just now, nothing changes
         withDevice { d in
-            if d.isFocusPointOfInterestSupported, d.isFocusModeSupported(.continuousAutoFocus) {
-                d.focusPointOfInterest = c
-                d.focusMode = .continuousAutoFocus
+            // iOS 26: the camera can meter and focus on a rectangle, so it is given the face itself. With only a
+            // point it still weighed the scene around it, and a face in front of a window came out dark; exposed
+            // for by the sensor, it needs no lifting afterwards (which lifts noise and haze with it).
+            var box: CGRect?
+            if #available(iOS 26.0, *) { box = face.bounds.intersection(CGRect(x: 0, y: 0, width: 1, height: 1)) }
+            func sized(_ r: CGRect, atLeast m: CGSize) -> CGRect {
+                let w = min(1, max(r.width, m.width)), h = min(1, max(r.height, m.height))
+                return CGRect(x: min(1 - w, max(0, r.midX - w / 2)), y: min(1 - h, max(0, r.midY - h / 2)), width: w, height: h)
             }
-            if d.isExposurePointOfInterestSupported, d.exposureMode != .custom, d.exposureMode != .locked {
-                d.exposurePointOfInterest = c
-                d.exposureMode = .continuousAutoExposure
+            if d.isFocusModeSupported(.continuousAutoFocus) {
+                if #available(iOS 26.0, *), let box, d.isFocusRectOfInterestSupported {
+                    d.focusRectOfInterest = sized(box, atLeast: d.minFocusRectOfInterestSize)
+                    d.focusMode = .continuousAutoFocus
+                } else if d.isFocusPointOfInterestSupported {
+                    d.focusPointOfInterest = c
+                    d.focusMode = .continuousAutoFocus
+                }
             }
+            if d.exposureMode != .custom, d.exposureMode != .locked {
+                if #available(iOS 26.0, *), let box, d.isExposureRectOfInterestSupported {
+                    d.exposureRectOfInterest = sized(box, atLeast: d.minExposureRectOfInterestSize)
+                    d.exposureMode = .continuousAutoExposure
+                    metered = true
+                } else if d.isExposurePointOfInterestSupported {
+                    d.exposurePointOfInterest = c
+                    d.exposureMode = .continuousAutoExposure
+                    metered = false
+                }
+            }
+        }
+        if let metered, metered != lock.withLock({ faceMetering }) {
+            lock.withLock { faceMetering = metered }
+            applyBias()
         }
     }
 

@@ -1,5 +1,8 @@
-enum Page {
-    static let obs = """
+/// The web pages. In the shared package because two programs serve them: the Mac app answers for the control
+/// page itself (so it opens with the iPhone away, and changing it does not mean reinstalling the iPhone app),
+/// and the iPhone app serves both when it is reached directly.
+public enum Page {
+    public static let obs = """
     <!doctype html><html><head><meta charset="utf-8"><title>PhoneCam</title>
     <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}
     canvas{width:100vw;height:100vh;object-fit:contain;display:block}</style></head>
@@ -62,7 +65,7 @@ enum Page {
     </script></body></html>
     """
 
-    static let control = """
+    public static let control = """
     <!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>PhoneCam</title>
@@ -88,6 +91,8 @@ enum Page {
     button.chip.on{background:var(--acc);border-color:var(--acc);color:var(--acc-ink)}
     .grow{flex:1}
     #link{color:var(--fg)} #link.warn{color:var(--dim);border-color:var(--line)}
+    #away{margin-bottom:14px;padding:10px 12px;color:#ff9f0a;border-color:#ff9f0a55}
+    body.away #bar,body.away main{opacity:.35;pointer-events:none}
     /* presets: one line under the header */
     #bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:14px;padding:9px 12px}
     #bar>b{font-size:13px;font-weight:600}
@@ -180,6 +185,7 @@ enum Page {
       <button class="chip" id="prev" title="Video preview on this page, with click-to-focus (the PhoneCam camera works in your apps either way)">Preview off</button>
       <button class="chip" id="reset" title="Return every setting to the PhoneCam defaults">Reset all</button>
     </header>
+    <div class="card" id="away" hidden>The iPhone is not reachable. Open the PhoneCam app on it and keep it on the cable or the same Wi‑Fi; this page picks it up by itself.</div>
     <section class="card" id="bar" title="A preset keeps the look and framing: lens, zoom, exposure, white balance and colour (not capture size or frame rate)">
       <b>Presets</b>
       <div class="presets" id="presets"></div>
@@ -198,11 +204,19 @@ enum Page {
         <h2>Camera</h2>
         <section class="card">
           <h3>Lens and framing <span class="meta" id="tiltOut"></span><button class="q" title="What these do">?</button></h3>
-          <div class="seg" data-k="lens"><button data-v="ultra">0.5×</button><button data-v="wide">1×</button><button data-v="tele">5×</button><button data-v="front">Front</button></div>
+          <div class="seg" data-k="lens"><button data-v="ultra">0.5×</button><button data-v="wide">1×</button><button data-v="wide2" title="The main camera at 2×: the centre of its sensor at full detail, the view of a 48 mm lens. Move the phone about twice as far away for the same framing">2×</button><button data-v="tele">5×</button><button data-v="front">Front</button><button data-v="lidar" title="The main camera together with the LiDAR depth sensor: needed for the background blur below">1× depth</button></div>
           <div class="row"><label>Zoom</label><input type="range" id="zoom" step="0.01"><output id="zoomOut"></output></div>
           <div class="seg" data-k="frame"><button data-v="1">Auto-frame</button><button data-v="0">Fixed</button></div>
           <div class="seg" data-k="level"><button data-v="1">Level horizon</button><button data-v="0">Off</button></div>
           <div class="hint">Auto-frame keeps you centred by moving a crop of the full picture; Zoom sets how tight. Level horizon straightens the picture when the phone is tilted.</div>
+        </section>
+        <section class="card">
+          <h3>Background <span class="meta" id="bgOut"></span><button class="mini" id="depthShow" title="Shows the depth map instead of the picture for 15 seconds: white is near, black is far">Depth map</button><button class="q" title="What these do">?</button></h3>
+          <div class="row" style="margin-top:0"><label>Blur</label><input type="range" id="blur" min="0" max="1" step="0.01"><output id="blurOut"></output></div>
+          <div class="row"><label>Colour</label><input type="range" id="bgSat" min="-1" max="0.5" step="0.01"><output id="bgSatOut"></output></div>
+          <div class="row"><label>Light</label><input type="range" id="bgLight" min="-1.5" max="0.5" step="0.05"><output id="bgLightOut"></output></div>
+          <div class="now" id="depthOut"></div>
+          <div class="hint">With the 1× depth lens the LiDAR measures how far everything is, and what is behind you is blurred the more the further back it is, as a fast lens does. Colour and Light make the background less (or more) saturated and darker (or brighter) than you, so you stand out. The focus follows your face. What is in front of you (a microphone) stays sharp.</div>
         </section>
         <section class="card">
           <h3>Focus <span class="meta" id="faceOut"></span><button class="q" title="What these do">?</button></h3>
@@ -213,7 +227,7 @@ enum Page {
         <section class="card">
           <h3>Video <span class="meta" id="logOut"></span><button class="q" title="What these do">?</button></h3>
           <div class="seg" data-k="cap"><button data-v="4k">4K capture</button><button data-v="1080">1080p capture</button></div>
-          <div class="seg" data-k="fps"><button data-v="30">30 fps</button><button data-v="60">60 fps</button></div>
+          <div class="seg" data-k="fps"><button data-v="25" title="The rate of 50 Hz countries: lamps do not flicker at a 1/50 shutter, and movement has the cadence of film and TV there. Apps that run at 30 show every fifth frame twice">25 fps</button><button data-v="30">30 fps</button><button data-v="60">60 fps</button></div>
           <div class="row"><label>Quality</label><input type="range" id="q" min="0.4" max="0.95" step="0.01"><output id="qOut"></output></div>
           <div class="row"><label>Rotation</label><div class="seg" data-k="rot" style="grid-column:2/4"><button data-v="auto">Auto</button><button data-v="0">0°</button><button data-v="90">90°</button><button data-v="180">180°</button><button data-v="270">270°</button></div></div>
           <div class="hint">Apple Log: the iPhone records with almost none of its own processing (no HDR, no lifted shadows, little sharpening) and PhoneCam turns that into a normal picture without adding a look. Cameras without Apple Log give the iPhone's usual picture.</div>
@@ -273,7 +287,8 @@ enum Page {
           <div class="row" title="Weak colours get richer; colours that are already full hardly change"><label>Vibrance</label><input type="range" id="vib" min="0" max="1" step="0.01"><output id="vibOut"></output></div>
           <div class="row"><label>Contrast</label><input type="range" id="con" min="0.5" max="1.5" step="0.01"><output id="conOut"></output></div>
           <div class="row"><label>Black</label><input type="range" id="black" min="-0.1" max="0.2" step="0.002"><output id="blackOut"></output></div>
-          <div class="hint">Vibrance: weak colours get richer, full ones hardly change (Saturation moves everything alike, skin too). Warmth: bluer ↔ more amber. Tint: greener ↔ more magenta. Black: right makes shadows deeper (up to 51 of 255, enough to take the haze of a window behind you off), left lifts them.</div>
+          <div class="row" title="Darker corners, around the middle of the picture"><label>Vignette</label><input type="range" id="vignette" min="0" max="1" step="0.01"><output id="vignetteOut"></output></div>
+          <div class="hint">Vibrance: weak colours get richer, full ones hardly change (Saturation moves everything alike, skin too). Warmth: bluer ↔ more amber. Tint: greener ↔ more magenta. Black: right makes shadows deeper (up to 51 of 255, enough to take the haze of a window behind you off), left lifts them. Vignette: darkens the corners around the middle of the picture (0 is off); Face light has its own faint one that follows you.</div>
         </section>
         <section class="card">
           <h3>HSL <span class="meta"></span><button class="mini" id="hslReset" title="Manual HSL back to no change">Reset</button><button class="q" title="What these do">?</button></h3>
@@ -325,7 +340,17 @@ enum Page {
       if(timer) return;
       timer=setTimeout(()=>{const x=pending;pending=null;timer=null;send(x)},70);
     }
-    async function poll(){ try{ st=await (await fetch('/state')).json(); render(); }catch(e){} }
+    // No answer from the phone (the Mac app serves this page, so it opens without it): say so, and grey the
+    // settings out instead of showing the last values as if they were live.
+    let misses=0;
+    function away(on){ document.body.classList.toggle('away',on); $('away').hidden=!on }
+    let polling=false;
+    async function poll(){
+      if(polling) return; polling=true; // with the phone away a request waits for seconds: never stack them up
+      try{ const r=await fetch('/state',{signal:AbortSignal.timeout(3000)}); if(!r.ok) throw 0; st=await r.json(); misses=0; away(!st.ok); render(); }
+      catch(e){ if(++misses>=2) away(true) }
+      polling=false;
+    }
     // Link type comes from the Mac app (it knows whether the phone is on the cable or direct Wi‑Fi).
     async function pollLink(){
       try{
@@ -333,6 +358,7 @@ enum Page {
         const name={usb:'USB cable',wifi:'Direct Wi‑Fi',none:'iPhone not found'}[l.link]||l.link;
         $('link').textContent=name+(l.camera&&l.camera!=='–'?' · '+l.camera:'');
         $('link').classList.toggle('warn',l.link!=='usb');
+        if(l.link==='none') away(true); // the Mac knows at once; /state only finds out by waiting
       }catch(e){ $('link').textContent='–' }
     }
     setInterval(pollLink,2000); pollLink();
@@ -388,10 +414,17 @@ enum Page {
       setSlider('vib',st.vib,Math.round(st.vib*100)+'%');
       setSlider('con',st.con,Math.round(st.con*100)+'%');
       setSlider('black',st.black,(st.black>0?'+':'')+Math.round(st.black*1000)/10);
+      setSlider('vignette',st.vignette||0,st.vignette>0.01?Math.round(st.vignette*100)+'%':'Off');
       setSlider('q',st.q,Math.round(st.q*100)+'%');
       $('tiltOut').textContent='tilt '+st.tilt+'°, rotation '+st.rotNow+'°';
       $('faceOut').textContent=st.focus==='face'?(st.faceSeen?'face found':'no face'):'';
       $('logOut').textContent=st.logOn?'Apple Log':'iPhone picture';
+      { const on=st.lens==='lidar';
+        setSlider('blur',st.blur,Math.round(st.blur*100)+'%'); setSlider('bgSat',st.bgSat,(st.bgSat>0?'+':'')+Math.round(st.bgSat*100));
+        setSlider('bgLight',st.bgLight,(st.bgLight>0?'+':'')+st.bgLight.toFixed(2));
+        for(const id of ['blur','bgSat','bgLight']) $(id).disabled=!on;
+        $('bgOut').textContent=on?'':'needs the 1× depth lens';
+        $('depthOut').textContent=on?(st.depth||''):''; }
       $('sleep').hidden=!st.asleep;
       const intr=$('intr'); intr.hidden=!st.interrupted; intr.textContent='Camera stopped: '+(st.interrupted||'');
       const heat=$('heat'); heat.hidden=!st.thermal||st.thermal==='ok';
@@ -416,9 +449,9 @@ enum Page {
       iso:v=>({iso:fromLog(v,st.isoMin,st.isoMax)}),
       shutter:v=>({shutter:fromLog(v,st.shutterMin,st.shutterMax)}),
       temp:v=>({temp:v}), q:v=>({q:v}),
-      sat:v=>({sat:v}), vib:v=>({vib:v}), hslH:v=>hslSet(0,v), hslS:v=>hslSet(1,v), hslL:v=>hslSet(2,v), accentAmt:v=>({accentAmt:v}), teeth:v=>({teeth:v}), lightAmt:v=>({lightAmt:v}), skinWarm:v=>({skinWarm:v}), warm:v=>({warm:v}), tint:v=>({tint:v}), con:v=>({con:v}), black:v=>({black:v}),
+      sat:v=>({sat:v}), vib:v=>({vib:v}), blur:v=>({blur:v}), bgSat:v=>({bgSat:v}), bgLight:v=>({bgLight:v}), hslH:v=>hslSet(0,v), hslS:v=>hslSet(1,v), hslL:v=>hslSet(2,v), accentAmt:v=>({accentAmt:v}), teeth:v=>({teeth:v}), lightAmt:v=>({lightAmt:v}), skinWarm:v=>({skinWarm:v}), warm:v=>({warm:v}), tint:v=>({tint:v}), con:v=>({con:v}), black:v=>({black:v}), vignette:v=>({vignette:v}),
     };
-    const defaults={teeth:0,vib:0.35,accentAmt:0.6,lightAmt:0.5,hslH:0,hslS:0,hslL:0,skinWarm:0,warm:0,tint:0,sat:1,con:1,black:0,zoom:1.15,ev:0};
+    const defaults={teeth:0,vignette:0,vib:0.35,blur:0.6,bgSat:-0.15,bgLight:-0.25,accentAmt:0.6,lightAmt:0.5,hslH:0,hslS:0,hslL:0,skinWarm:0,warm:0,tint:0,sat:1,con:1,black:0,zoom:1.15,ev:0};
     for(const [id,fn] of Object.entries(sliders)){
       const el=$(id);
       el.addEventListener('pointerdown',()=>busy.add(id));
@@ -429,7 +462,7 @@ enum Page {
     }
 
     const v=$('v'), mark=$('mark');
-    $('colorReset').onclick=()=>send({warm:0,tint:0,sat:1,vib:0.35,con:1,black:0});
+    $('colorReset').onclick=()=>send({warm:0,tint:0,sat:1,vib:0.35,con:1,black:0,vignette:0});
     $('hslReset').onclick=()=>send({hsl:''});
     // HSL: eight colours, one edited at a time. The whole set goes to the phone as one "hsl" value.
     const HSLN=['Red','Orange','Yellow','Green','Aqua','Blue','Purple','Magenta'];
@@ -536,6 +569,7 @@ enum Page {
     }
     window.onPreviewFrame=analyse;
 
+    $('depthShow').onclick=()=>send({depth:1});
     $('reset').onclick=()=>{ if(confirm('Reset all settings to the defaults?')) send({reset:1}) };
 
     // "?" on a card shows its explanations (remembered per card).

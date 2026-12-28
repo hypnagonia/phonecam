@@ -6,12 +6,23 @@ import Vision
 import PhoneCamCore
 
 /// Owns the capture session. All device configuration runs on `queue`.
-final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureMetadataOutputObjectsDelegate {
+final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureMetadataOutputObjectsDelegate,
+                    AVCaptureDepthDataOutputDelegate {
     let session = AVCaptureSession()
     let queue = DispatchQueue(label: "cam.session")
     let videoQueue = DispatchQueue(label: "cam.video", qos: .userInteractive)
     let output = AVCaptureVideoDataOutput()
     let faces = AVCaptureMetadataOutput()
+    // The "lidar" lens only (a trial): the scene's depth, measured by the LiDAR next to the main camera.
+    let depthOut = AVCaptureDepthDataOutput()
+    let depthQueue = DispatchQueue(label: "cam.depth", qos: .userInitiated)
+    var depthMap: CVPixelBuffer?     // under `lock`: the newest depth map (disparity, 1 / metres, Float32)
+    var focusDisparity = 0.0         // videoQueue: where the focus is, 1 / m (0 = not known yet)
+    // The background (Depth lens): blur 0…1, its saturation −1…+0.5 and its light −1.5…+0.5 EV next to you. Under `lock`.
+    var bokeh = 0.6, bgSat = -0.15, bgLight = -0.25
+    var depthTime = 0.0, depthCount = 0 // under `lock`
+    var depthUntil = 0.0             // under `lock`: the depth map is shown instead of the picture until then
+    var faceMetering = false         // under `lock`: exposure is metered on the face's rectangle (iOS 26)
     var followFace = true          // on `queue`
     var lastFacePoint: CGPoint?
     var lastFaceTime = 0.0
@@ -81,7 +92,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
     var eyeCubeFor = -1.0                  // videoQueue
     var eyeCubeData: Data?                 // videoQueue
     var mainsHz: Int { mains == "50" ? 50 : mains == "60" ? 60 : Flicker.mainsHz(region: Locale.current.region?.identifier) }
-    var effFps: Int { heatLimited || darkLimited ? 30 : fps }
+    var effFps: Int { heatLimited || darkLimited ? min(fps, 30) : fps }
     var capPreset: AVCaptureSession.Preset {
         effCap == "1080" || !session.canSetSessionPreset(.hd4K3840x2160) ? .hd1920x1080 : .hd4K3840x2160
     }
@@ -94,6 +105,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
     var vibrance = 0.35    // 0…1, under `lock`: weak colours richer, full ones left alone
     var contrast = 1.0     // 0.5…1.5
     var black = 0.0        // -0.1 (lift) … +0.1 (crush)
+    var vignette = 0.0     // under `lock`: 0…1, 0 = off (nothing is added to the picture then)
     var warm = 0.0, tint = 0.0 // under `lock`: manual colour balance, -1…1 (warm: blue↔amber, tint: green↔magenta)
     var hsl = HSL()        // under `lock`: hue, saturation and luminance per colour
     // Auto accents (see Accents in PhoneCamCore): small colourful things in the background get richer.
@@ -166,6 +178,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
     var lastViewer = CACurrentMediaTime() // on `queue`
     var idleTimer: DispatchSourceTimer?
     var asleep = false               // on `queue`
+    static var appState = "?"     // debug: the app's lifecycle, from UIApplication notifications
     var interrupted: String?         // on `queue`: why iOS stopped the camera (background, another app …); nil while it runs
     var restartAt = 0.0              // on `queue`: last start or restart of the session
     var lastFrameAt = 0.0            // under `lock`: time of the last frame from the sensor
@@ -204,13 +217,17 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
 
     // MARK: devices
 
-    static let lensNames = ["ultra", "wide", "tele", "front"]
+    static let lensNames = ["ultra", "wide", "wide2", "tele", "front", "lidar"]
+    /// "wide2" is the main camera at 2×: the centre of its 48-megapixel sensor read at full detail (a 48 mm view
+    /// instead of 24 mm), not a stretched picture. The Zoom slider and auto-frame work on top of this.
+    var lensBase: CGFloat { lens == "wide2" ? 2 : 1 }
 
     func findDevice(_ name: String) -> AVCaptureDevice? {
         switch name {
         case "ultra": return AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
         case "tele": return AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back)
         case "front": return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+        case "lidar": return AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back)
         default: return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
         }
     }
@@ -230,6 +247,15 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
         }
         // Always 4K: auto-frame and the upright crop cut 1080p out of it, so they stay sharp.
         session.sessionPreset = capPreset
+        session.removeOutput(depthOut)
+        lock.withLock { depthMap = nil; depthCount = 0 }
+        videoQueue.async { self.focusDisparity = 0 }
+        if lens == "lidar", session.canAddOutput(depthOut) {
+            session.addOutput(depthOut)
+            depthOut.isFilteringEnabled = true           // holes filled, noise smoothed over time
+            depthOut.alwaysDiscardsLateDepthData = true
+            depthOut.setDelegate(self, callbackQueue: depthQueue)
+        }
         use10Bit(d)
         if let c = output.connection(with: .video) {
             if c.isVideoStabilizationSupported { c.preferredVideoStabilizationMode = .off } // less latency
@@ -241,6 +267,8 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
         session.commitConfiguration()
         withDevice { d in
             if d.isLowLightBoostSupported { d.automaticallyEnablesLowLightBoostWhenAvailable = true }
+            // Focus glides to a new distance instead of snapping and hunting past it, as a video camera's does.
+            if d.isSmoothAutoFocusSupported { d.isSmoothAutoFocusEnabled = true }
             // Video HDR (the iPhone merges exposures and lifts shadows) has no place in Apple Log; a camera
             // without Log keeps the iPhone's normal picture.
             let isLog = d.activeColorSpace == .appleLog
@@ -266,12 +294,16 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
                 return dim.width == w && dim.height == h
                     && CMFormatDescriptionGetMediaSubType(f.formatDescription) == tenBit
                     && f.supportedColorSpaces.contains(.sRGB) && maxFps(f) >= Double(effFps) - 0.1
+                    && (lens != "lidar" || !f.supportedDepthDataFormats.isEmpty)
             }).min(by: { maxFps($0) < maxFps($1) }) else { continue }
             // The output lists the 10-bit pixel formats only once the camera is in a 10-bit mode.
             session.automaticallyConfiguresCaptureDeviceForWideColor = false
             session.sessionPreset = .inputPriority
             guard (try? d.lockForConfiguration()) != nil else { continue }
             d.activeFormat = fmt
+            if lens == "lidar", let depth = fmt.supportedDepthDataFormats.first(where: {
+                CMFormatDescriptionGetMediaSubType($0.formatDescription) == kCVPixelFormatType_DepthFloat32
+            }) ?? fmt.supportedDepthDataFormats.last { d.activeDepthDataFormat = depth }
             // Apple Log where the camera has it (almost none of the iPhone's own processing; developed in `source`).
             d.activeColorSpace = proc == "log" && fmt.supportedColorSpaces.contains(.appleLog) ? .appleLog : .sRGB
             d.unlockForConfiguration()
@@ -295,9 +327,9 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
         if lock.withLock({ framing }) {
             // Framing crops in software from the full field of view; keep the optics wide.
             lock.withLock { softZoom = min(3, max(1.15, z)) }
-            withDevice { d in d.videoZoomFactor = d.minAvailableVideoZoomFactor }
+            withDevice { d in d.videoZoomFactor = min(maxZoom(d), max(d.minAvailableVideoZoomFactor, lensBase)) }
         } else {
-            withDevice { d in d.videoZoomFactor = min(maxZoom(d), max(d.minAvailableVideoZoomFactor, CGFloat(z))) }
+            withDevice { d in d.videoZoomFactor = min(maxZoom(d), max(d.minAvailableVideoZoomFactor, CGFloat(z) * lensBase)) }
         }
     }
 
@@ -320,12 +352,23 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
     }
 
 
-    /// videoQueue: a camera frame as a picture. Apple Log frames are taken as their raw code values (no colour
-    /// management: Core Image does not know the curve) and developed here, so everything after this, the
-    /// analysis and the grading alike, sees a normal picture.
-    func source(_ pb: CVPixelBuffer) -> CIImage {
-        guard lock.withLock({ logOn }) else { return CIImage(cvPixelBuffer: pb) }
-        var raw = CIImage(cvPixelBuffer: pb, options: [.colorSpace: NSNull()])
+    /// videoQueue: a camera frame as a picture: `develop(undeveloped(pb))`. What the analysis reads (a face, a
+    /// histogram): small pieces, so developing at the sensor's size costs nothing there.
+    func source(_ pb: CVPixelBuffer) -> CIImage { develop(undeveloped(pb)) }
+
+    /// videoQueue: the frame as the camera delivers it. Apple Log frames are taken as their raw code values (no
+    /// colour management: Core Image does not know the curve).
+    func undeveloped(_ pb: CVPixelBuffer) -> CIImage {
+        lock.withLock({ logOn }) ? CIImage(cvPixelBuffer: pb, options: [.colorSpace: NSNull()]) : CIImage(cvPixelBuffer: pb)
+    }
+
+    /// videoQueue: Apple Log code values → a normal picture in linear light (anything else passes through), so
+    /// everything after this, the analysis and the grading alike, sees a normal picture. The picture itself is
+    /// cropped and scaled to 1080p first and developed after: a quarter of the pixels of a 4K frame go through
+    /// the cube. (Scaling averages the log codes, not the light: a hair darker on fine bright detail, not visible.)
+    func develop(_ raw0: CIImage) -> CIImage {
+        guard lock.withLock({ logOn }) else { return raw0 }
+        var raw = raw0
         if abs(logStops) > 0.01 {
             let o = AppleLog.codeOffset(stops: logStops)
             raw = raw.applyingFilter("CIColorMatrix", parameters: ["inputBiasVector": CIVector(x: o, y: o, z: o, w: 0)])
@@ -338,6 +381,50 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
         }
         return raw
             .applyingFilter("CIColorCube", parameters: ["inputCubeDimension": 48, "inputCubeData": logCube])
+    }
+
+    // MARK: depth (the "lidar" lens, a trial)
+
+    func depthDataOutput(_ output: AVCaptureDepthDataOutput, didOutput depthData: AVDepthData, timestamp: CMTime,
+                         connection: AVCaptureConnection) {
+        let d = depthData.depthDataType == kCVPixelFormatType_DisparityFloat32 ? depthData
+            : depthData.converting(toDepthDataType: kCVPixelFormatType_DisparityFloat32)
+        lock.withLock { depthMap = d.depthDataMap; depthTime = CACurrentMediaTime(); depthCount += 1 }
+    }
+
+    /// The depth map as a picture, 1920×1080 in sensor orientation: white = 0.5 m and nearer, black = far.
+    static func depthPicture(_ map: CVPixelBuffer) -> CIImage {
+        let img = CIImage(cvPixelBuffer: map)
+        let k = CIVector(x: 0.5, y: 0, z: 0, w: 0)
+        let grey = img.applyingFilter("CIColorMatrix", parameters: ["inputRVector": k, "inputGVector": k, "inputBVector": k,
+                                                                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1)])
+            .applyingFilter("CIColorClamp")
+        let e = img.extent
+        return grey.transformed(by: CGAffineTransform(scaleX: CGFloat(HEVCEncoder.width) / e.width, y: CGFloat(HEVCEncoder.height) / e.height))
+            .cropped(to: CGRect(x: 0, y: 0, width: HEVCEncoder.width, height: HEVCEncoder.height))
+    }
+
+    /// For the page: what the depth output delivers (size, how fresh, metres at the centre and the range).
+    func depthInfo() -> String {
+        guard lens == "lidar" else { return "" }
+        let (map, t, n) = lock.withLock { (depthMap, depthTime, depthCount) }
+        guard let map else { return "no depth yet" }
+        CVPixelBufferLockBaseAddress(map, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
+        let w = CVPixelBufferGetWidth(map), h = CVPixelBufferGetHeight(map), row = CVPixelBufferGetBytesPerRow(map)
+        guard let base = CVPixelBufferGetBaseAddress(map) else { return "\(w)x\(h)" }
+        var lo = Float.infinity, hi = -Float.infinity, bad = 0
+        for y in stride(from: 0, to: h, by: 4) {
+            let p = (base + y * row).assumingMemoryBound(to: Float32.self)
+            for x in stride(from: 0, to: w, by: 4) {
+                let v = p[x]
+                if v.isFinite, v > 0 { lo = min(lo, 1 / v); hi = max(hi, 1 / v) } else { bad += 1 }
+            }
+        }
+        let c = 1 / (base + (h / 2) * row).assumingMemoryBound(to: Float32.self)[w / 2]
+        let f = focusDisparity > 0 ? String(format: "focus %.2f m", 1 / focusDisparity) : "no focus yet"
+        return String(format: "%@; %dx%d, centre %.2f m, range %.2f–%.2f m, %d%% missing, %.1f s old (%d maps)",
+                      f, w, h, c, lo, hi, bad * 100 / max(1, (w / 4) * (h / 4)), CACurrentMediaTime() - t, n)
     }
 
     /// A test chart instead of the picture (`/set?chart=1`, for 12 s): twelve bars of known sRGB values, to check
@@ -379,6 +466,7 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
         // (in a dictionary of its own: one literal with everything is more than the compiler will type-check)
         let developing: [String: Any] = [
             "lut": lut, "luts": Camera.userLUTs(), "proc": proc, "logOn": lock.withLock { logOn },
+            "vignette": lock.withLock { vignette },
             "points": lock.withLock { pointsOn } ? "1" : "0",
             "faceExp": lock.withLock { faceExpOn } ? "1" : "0", "faceStops": (logStops * 10).rounded() / 10,
         ]
@@ -393,8 +481,9 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
             "realFps": CACurrentMediaTime() - lock.withLock({ lastFrameAt }) > 1.5 ? 0 : n((st.fps * 10).rounded() / 10),
             "asleep": asleep,
             "interrupted": interrupted ?? "",
+            "dbgApp": Camera.appState, "dbgRunning": session.isRunning, "dbgSessInt": session.isInterrupted,
             "bitDepth": bitDepth,
-            "cap": cap,
+            "cap": cap, "depth": depthInfo(), "blur": lock.withLock { bokeh }, "bgSat": lock.withLock { bgSat }, "bgLight": lock.withLock { bgLight },
             "thermal": ["ok", "warm", "hot", "critical"][min(3, ProcessInfo.processInfo.thermalState.rawValue)],
             "encMs": n((st.encMs * 10).rounded() / 10), "anaMs": n((st.anaMs * 100).rounded() / 100), "pipeMs": n((st.pipeMs * 10).rounded() / 10),
             "rot": lock.withLock { autoRot } ? "auto" : "\(rot)",
@@ -427,9 +516,9 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
             "frame": lock.withLock { framing } ? "1" : "0",
             "level": lock.withLock { level } ? "1" : "0",
             "tilt": n((lock.withLock { tilt } * 180 / .pi * 100).rounded() / 100),
-            "zoom": lock.withLock { framing } ? lock.withLock { softZoom } : n(Double(d.videoZoomFactor)),
-            "zoomMin": lock.withLock { framing } ? 1.15 : n(Double(d.minAvailableVideoZoomFactor)),
-            "zoomMax": lock.withLock { framing } ? 3.0 : n(Double(maxZoom(d))),
+            "zoom": lock.withLock { framing } ? lock.withLock { softZoom } : n(Double(d.videoZoomFactor / lensBase)),
+            "zoomMin": lock.withLock { framing } ? 1.15 : n(Double(max(1, d.minAvailableVideoZoomFactor / lensBase))),
+            "zoomMax": lock.withLock { framing } ? 3.0 : n(Double(maxZoom(d) / lensBase)),
         ]
         return main.merging(developing) { a, _ in a }
     }
@@ -459,7 +548,8 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
         guard wantJ || wantH || wantP else { return }
         let (rot, q, sat, con, blk) = lock.withLock { (rotation, quality, saturation, contrast, black) }
         let (wm, tn) = lock.withLock { (warm, tint) }
-        var img = source(pb)
+        var img = undeveloped(pb)
+        var place: (CIImage) -> CIImage = { $0 } // how the sensor's frame becomes the picture (the depth map follows)
         var shown = CGRect(x: 0, y: 0, width: 1, height: 1) // the part of the sensor the picture shows
         let (on, zoom) = lock.withLock { (framing, softZoom) }
         let W = img.extent.width, H = img.extent.height
@@ -476,11 +566,15 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
             lock.withLock { window = win }
             shown = win
             let r = CGRect(x: win.minX * W, y: (1 - win.maxY) * H, width: win.width * W, height: win.height * H).integral
-            img = Camera.fit(img.cropped(to: r)) // output 1920×1080 whatever the capture size
+            place = { Camera.fit($0.cropped(to: r)) } // output 1920×1080 whatever the capture size
+            img = place(img)
         } else if max(img.extent.width, img.extent.height) > 1920 {
-            img = Camera.fit(img) // 4K capture → 1080p stream
+            place = { Camera.fit($0) } // 4K capture → 1080p stream
+            img = place(img)
         }
         if shown.width == 1, shown.height == 1 { lock.withLock { window = shown } }
+        img = develop(img) // at the size of the stream, not of the sensor
+        img = withBackground(img, place: place, sensor: CGSize(width: W, height: H))
         if lock.withLock({ teethAmount }) > 0.01 {      // still in sensor orientation, as the mouth is
             requestMouth(pb, rotation: rot)
             img = withWhiterTeeth(img, window: shown)
@@ -526,6 +620,9 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
                 "inputBVector": CIVector(x: 0, y: 0, z: scale * gb, w: 0),
                 "inputBiasVector": CIVector(x: bias, y: bias, z: bias, w: 0)])
         }
+        if let gain = vignetteGain(extent: e0) {
+            img = img.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: gain]).cropped(to: e0)
+        }
         // Dither before the 8-bit output, in sRGB (where the 8-bit steps are), so smooth gradients like a lit
         // wall don't break into bands.
         if let gain = faceLight(extent: e0, shown: shown, rotation: rot) {
@@ -539,6 +636,18 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
         if e.width != CGFloat(HEVCEncoder.width) || e.height != CGFloat(HEVCEncoder.height) { img = Camera.fit(img) }
         else if e.minX != 0 || e.minY != 0 { img = img.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)) }
         if lock.withLock({ chartUntil }) > CACurrentMediaTime() { img = Camera.chart }
+        if let m = lock.withLock({ depthUntil > CACurrentMediaTime() ? depthMap : nil }) {
+            // left half: the depth itself (white = near); right half: what gets blurred (white = fully)
+            let depthPic = Camera.depthPicture(m)
+            if let w = weightImage(m, focus: focusDisparity > 0 ? focusDisparity : 1.5) {
+                let e = w.extent
+                let wPic = w.transformed(by: CGAffineTransform(scaleX: CGFloat(HEVCEncoder.width) / e.width, y: CGFloat(HEVCEncoder.height) / e.height))
+                let right = CGRect(x: HEVCEncoder.width / 2, y: 0, width: HEVCEncoder.width / 2, height: HEVCEncoder.height)
+                img = wPic.cropped(to: right).composited(over: depthPic)
+            } else {
+                img = depthPic
+            }
+        }
         let t0 = CACurrentMediaTime()
         // The picture is rendered once: by the HEVC encoder when the camera is in use; the JPEGs are then
         // made from that finished frame instead of running the whole chain (crop, colour, level) again.

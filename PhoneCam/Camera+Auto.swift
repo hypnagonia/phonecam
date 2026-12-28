@@ -100,6 +100,20 @@ extension Camera {
         return g.cropped(to: e)
     }
 
+    /// videoQueue: the manual vignette as a gain image for the graded (sRGB) picture; nil when it is off.
+    /// A formula per pixel that CoreImage folds into the colour pass: no blur, no texture, no extra pass.
+    func vignetteGain(extent e: CGRect) -> CIImage? {
+        guard let v = AutoOperator.vignette(size: e.size, strength: lock.withLock { vignette }) else { return nil }
+        let k = v.cubic
+        let c = CIVector(x: k[0], y: k[1], z: k[2], w: k[3])
+        return CIFilter(name: "CIRadialGradient", parameters: [
+            "inputCenter": CIVector(x: e.midX, y: e.midY), "inputRadius0": v.radius0, "inputRadius1": v.radius1,
+            "inputColor0": CIColor.black, "inputColor1": CIColor.white])?.outputImage?
+            .applyingFilter("CIColorPolynomial", parameters: [
+                "inputRedCoefficients": c, "inputGreenCoefficients": c, "inputBlueCoefficients": c])
+            .cropped(to: e)
+    }
+
     // MARK: auto tone
 
     /// videoQueue, every 2 s: the brightness histogram of the part the stream shows (before our grading),

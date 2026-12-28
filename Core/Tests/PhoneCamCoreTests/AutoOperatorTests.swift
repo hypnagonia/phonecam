@@ -15,6 +15,17 @@ final class AutoOperatorTests: XCTestCase {
         XCTAssertFalse(h.held)
     }
 
+    func testVignette() {
+        let size = CGSize(width: 1920, height: 1080)
+        XCTAssertNil(AutoOperator.vignette(size: size, strength: 0))
+        let v = AutoOperator.vignette(size: size, strength: 1)!
+        XCTAssertEqual(v.radius1, hypot(960, 540), accuracy: 1e-6)
+        XCTAssertEqual(v.cubic[0], 1)
+        XCTAssertEqual(v.cubic.reduce(0, +), v.edge, accuracy: 1e-9)
+        XCTAssertGreaterThan(AutoOperator.vignette(size: size, strength: 0.3)!.edge, v.edge)
+        XCTAssertTrue(Presets.keys.contains("vignette"))
+    }
+
     func testLightBrightensFaceDarkensEdges() {
         let size = CGSize(width: 1920, height: 1080)
         let l = AutoOperator.light(size: size, faceCenter: CGPoint(x: 0.5, y: 0.4), faceSize: 0.3, faceLuma: 0.3, strength: 1)

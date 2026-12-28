@@ -89,7 +89,9 @@ extension Camera {
 
     /// The exposure bias: the EV slider plus the highlight guard.
     func applyBias() {
-        let b = lock.withLock { userEV } + hlOffset
+        // Metered on the face alone, the camera brings the face to mid grey; skin belongs about 0.7 stop above it
+        // (measured: with the rectangle and no correction the whole picture came out 0.8 stop darker).
+        let b = lock.withLock { userEV + (faceMetering ? 0.7 : 0) } + hlOffset
         withDevice { d in d.setExposureTargetBias(min(d.maxExposureTargetBias, max(d.minExposureTargetBias, b)), completionHandler: nil) }
     }
 
