@@ -108,11 +108,13 @@ public enum Page {
     .prow input{flex:1;min-width:0;padding:6px 9px;border-radius:8px;border:1px solid var(--line);background:var(--track);color:var(--fg);font:inherit;font-size:13px}
     .prow button{padding:6px 12px;border-radius:8px;border:0;background:var(--acc);color:var(--acc-ink);font:inherit;font-size:13px;cursor:pointer}
     /* the picture (only with the preview on) and the settings */
-    body.pv main{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:16px;align-items:start}
+    body.pv{max-width:none}
+    body.pv main{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:16px;align-items:start}
     #view{display:none;min-width:0;flex-direction:column;gap:10px;position:sticky;top:14px}
     body.pv #view{display:flex}
-    #wrap{position:relative;align-self:flex-start;max-width:100%;border-radius:14px;overflow:hidden;background:#000;border:1px solid var(--line)}
-    #v{display:block;max-width:100%;max-height:calc(100vh - 190px);cursor:crosshair}
+    /* as big as the window allows, whatever size the frames come in (640×360, or 1080p with HD) */
+    #wrap{position:relative;width:min(100%,calc((100vh - 130px)*16/9));min-width:min(100%,480px);border-radius:14px;overflow:hidden;background:#000;border:1px solid var(--line)}
+    #v{display:block;width:100%;height:auto;aspect-ratio:16/9;cursor:crosshair}
     #wrap::before,#wrap::after{content:"";position:absolute;inset:14px;pointer-events:none;
       background:linear-gradient(#fff,#fff) left top/18px 2px,linear-gradient(#fff,#fff) left top/2px 18px,
                  linear-gradient(#fff,#fff) right top/18px 2px,linear-gradient(#fff,#fff) right top/2px 18px;
@@ -182,6 +184,7 @@ public enum Page {
       <div class="chip warn" id="dark" title="Dark room at 60 fps: 30 fps lets the shutter stay open twice as long, with less noise. Back to 60 fps when it is brighter." hidden>Low light: 30 fps</div>
       <span class="grow"></span>
       <button class="chip" id="zeb" title="Stripes over blown-out highlights in the preview" hidden>Zebra</button>
+      <button class="chip" id="hd" title="The preview in full 1080p instead of 640×360: sharper, but more work for the iPhone, which gets warmer" hidden>HD</button>
       <button class="chip" id="prev" title="Video preview on this page, with click-to-focus (the PhoneCam camera works in your apps either way)">Preview off</button>
       <button class="chip" id="reset" title="Return every setting to the PhoneCam defaults">Reset all</button>
     </header>
@@ -274,6 +277,11 @@ public enum Page {
       <div class="group" id="gColour">
         <h2>Colour</h2>
         <section class="card">
+          <h3>Vignette <span class="meta"></span><button class="q" title="What these do">?</button></h3>
+          <div class="row" style="margin-top:0"><label>Strength</label><input type="range" id="vignette" min="0" max="1" step="0.01"><output id="vignetteOut"></output></div>
+          <div class="hint">Darkens the corners around the middle of the picture (0 is off). Face light has its own faint one that follows you.</div>
+        </section>
+        <section class="card">
           <h3>Developing <span class="meta"></span><label class="mini" title="Add a 3D LUT (.cube) made for Apple Log footage: Apple Log in, Rec.709 out">Add .cube<input type="file" id="lutFile" accept=".cube" hidden></label><button class="q" title="What these do">?</button></h3>
           <div class="presets" id="luts"></div>
           <div class="now" id="lutMsg"></div>
@@ -287,8 +295,7 @@ public enum Page {
           <div class="row" title="Weak colours get richer; colours that are already full hardly change"><label>Vibrance</label><input type="range" id="vib" min="0" max="1" step="0.01"><output id="vibOut"></output></div>
           <div class="row"><label>Contrast</label><input type="range" id="con" min="0.5" max="1.5" step="0.01"><output id="conOut"></output></div>
           <div class="row"><label>Black</label><input type="range" id="black" min="-0.1" max="0.2" step="0.002"><output id="blackOut"></output></div>
-          <div class="row" title="Darker corners, around the middle of the picture"><label>Vignette</label><input type="range" id="vignette" min="0" max="1" step="0.01"><output id="vignetteOut"></output></div>
-          <div class="hint">Vibrance: weak colours get richer, full ones hardly change (Saturation moves everything alike, skin too). Warmth: bluer ↔ more amber. Tint: greener ↔ more magenta. Black: right makes shadows deeper (up to 51 of 255, enough to take the haze of a window behind you off), left lifts them. Vignette: darkens the corners around the middle of the picture (0 is off); Face light has its own faint one that follows you.</div>
+          <div class="hint">Vibrance: weak colours get richer, full ones hardly change (Saturation moves everything alike, skin too). Warmth: bluer ↔ more amber. Tint: greener ↔ more magenta. Black: right makes shadows deeper (up to 51 of 255, enough to take the haze of a window behind you off), left lifts them.</div>
         </section>
         <section class="card">
           <h3>HSL <span class="meta"></span><button class="mini" id="hslReset" title="Manual HSL back to no change">Reset</button><button class="q" title="What these do">?</button></h3>
@@ -462,7 +469,7 @@ public enum Page {
     }
 
     const v=$('v'), mark=$('mark');
-    $('colorReset').onclick=()=>send({warm:0,tint:0,sat:1,vib:0.35,con:1,black:0,vignette:0});
+    $('colorReset').onclick=()=>send({warm:0,tint:0,sat:1,vib:0.35,con:1,black:0});
     $('hslReset').onclick=()=>send({hsl:''});
     // HSL: eight colours, one edited at a time. The whole set goes to the phone as one "hsl" value.
     const HSLN=['Red','Orange','Yellow','Green','Aqua','Blue','Purple','Magenta'];
@@ -588,7 +595,11 @@ public enum Page {
     prev.textContent=previewOn?'Preview on':'Preview off';
     prev.onclick=()=>{ try{ localStorage.setItem('preview',previewOn?'0':'1') }catch(e){} location.reload() };
     if(previewOn){
-      v.dataset.preview='1'; play(v);
+      let hdOn=false; try{ hdOn=localStorage.getItem('hd')==='1' }catch(e){}
+      const hd=$('hd'); hd.hidden=false; hd.classList.toggle('on',hdOn);
+      hd.onclick=()=>{ try{ localStorage.setItem('hd',hdOn?'0':'1') }catch(e){} location.reload() };
+      if(!hdOn) v.dataset.preview='1'; // the small stream
+      play(v);
       $('hist').hidden=false;
       const zb=$('zeb'); zb.hidden=false; zb.classList.toggle('on',zebraOn); zc.hidden=!zebraOn;
       zb.onclick=()=>{ zebraOn=!zebraOn; try{ localStorage.setItem('zebra',zebraOn?'1':'0') }catch(e){}
